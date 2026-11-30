@@ -10,6 +10,8 @@ import {
 } from 'react-native';
 import { CardView } from '../components/CardView';
 import { LeaderboardHistoryModal } from '../components/LeaderboardHistoryModal';
+import { PatchNotesModal } from '../components/PatchNotesModal';
+import { PATCH_NOTES } from '../data/patchNotes';
 import { supabase } from '../lib/supabase';
 import { SupabaseCardRepository } from '../repositories/supabaseCardRepo';
 import { CardData, MatchRecord, SavedDeck } from '../types/game';
@@ -20,6 +22,7 @@ interface LobbyScreenProps {
     username: string;
     elo_rating: number;
     session_token: string;
+    role?: 'student' | 'mentor_admin';
   };
   savedDecks: SavedDeck[];
   equippedCards: CardData[];
@@ -44,11 +47,14 @@ export function LobbyScreen({
 }: LobbyScreenProps) {
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [createdCode, setCreatedCode] = useState<string | null>(null);
-  const [statusMode, setStatusMode] = useState<'IDLE' | 'QUEUE' | 'PRIVATE'>('IDLE');
+  const [statusMode, setStatusMode] = useState<
+    'IDLE' | 'QUEUE' | 'PRIVATE' | 'PVE_QUEUE'
+  >('IDLE');
   const [showLocalSetup, setShowLocalSetup] = useState(false);
   const [localBlueDeckId, setLocalBlueDeckId] = useState<string | null>(null);
   const [localRedDeckId, setLocalRedDeckId] = useState<string | null>(null);
   const [statsModalTab, setStatsModalTab] = useState<'RANKING' | 'HISTORY' | null>(null);
+  const [showPatchNotes, setShowPatchNotes] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const channelRef = useRef<any>(null);
@@ -151,7 +157,28 @@ export function LobbyScreen({
     channelRef.current = channel;
   };
 
-  // 2. Criar Sala Privada (Casual)
+  // 2. Fila Única PvE (Arena IA - Bot Aleatório)
+  const handleStartPvEMatch = async () => {
+    if (!hasValidDeck || activeMatch) return;
+    cleanupChannel();
+    setErrorMsg(null);
+    setStatusMode('PVE_QUEUE');
+
+    try {
+      const [result] = await Promise.all([
+        repo.createPvEMatch(user.session_token, deckIds),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+
+      setStatusMode('IDLE');
+      onMatchReady(result.id);
+    } catch (err: any) {
+      setStatusMode('IDLE');
+      setErrorMsg(err.message || 'Erro ao buscar oponente na Arena IA.');
+    }
+  };
+
+  // 3. Criar Sala Privada (Casual)
   const handleCreatePrivateRoom = () => {
     if (!hasValidDeck || activeMatch) return;
     cleanupChannel();
@@ -209,7 +236,7 @@ export function LobbyScreen({
     channelRef.current = channel;
   };
 
-  // 3. Entrar em Sala Privada por Código (Casual)
+  // 4. Entrar em Sala Privada por Código (Casual)
   const handleJoinPrivateRoom = () => {
     const code = roomCodeInput.trim().toUpperCase();
     if (!hasValidDeck || code.length !== 4 || activeMatch) return;
@@ -258,9 +285,19 @@ export function LobbyScreen({
           <Text style={styles.welcomeText}>Olá, {user.username}</Text>
           <Text style={styles.eloBadge}>🏆 {user.elo_rating} Elo</Text>
         </View>
-        <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
-          <Text style={styles.logoutText}>Sair</Text>
-        </TouchableOpacity>
+
+        <View style={styles.topActions}>
+          <TouchableOpacity
+            onPress={() => setShowPatchNotes(true)}
+            style={styles.patchBtn}
+          >
+            <Text style={styles.patchBtnText}>📋 {PATCH_NOTES[0].version}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>Sair</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <Text style={styles.title}>KAOS CARDS</Text>
@@ -316,16 +353,22 @@ export function LobbyScreen({
           <Text style={styles.waitingTitle}>
             {statusMode === 'QUEUE'
               ? 'Buscando oponente na Fila Ranqueada...'
+              : statusMode === 'PVE_QUEUE'
+              ? 'Sorteando desafiante na Arena IA...'
               : `Sala Privada: ${createdCode}`}
           </Text>
           <Text style={styles.waitingSub}>
             {statusMode === 'QUEUE'
               ? 'Partida oficial • Vale pontos de Elo'
+              : statusMode === 'PVE_QUEUE'
+              ? 'Preparando oponente e baralho...'
               : 'Partida casual • Passe o código para seu colega'}
           </Text>
-          <TouchableOpacity style={styles.cancelBtn} onPress={handleCancelSearch}>
-            <Text style={styles.cancelBtnText}>Cancelar</Text>
-          </TouchableOpacity>
+          {statusMode !== 'PVE_QUEUE' && (
+            <TouchableOpacity style={styles.cancelBtn} onPress={handleCancelSearch}>
+              <Text style={styles.cancelBtnText}>Cancelar</Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : showLocalSetup ? (
         /* Seletor de Baralhos para Partida Local */
@@ -390,6 +433,18 @@ export function LobbyScreen({
           >
             <Text style={styles.primaryBtnText}>⚔️ Fila Rápida (Ranqueada)</Text>
             <Text style={styles.btnSubText}>+15 / -10 Elo</Text>
+          </TouchableOpacity>
+
+          {/* Fila Única PvE (Arena IA) */}
+          <TouchableOpacity
+            style={[styles.pveSingleBtn, !hasValidDeck && styles.disabledBtn]}
+            disabled={!hasValidDeck}
+            onPress={handleStartPvEMatch}
+          >
+            <Text style={styles.primaryBtnText}>🤖 Arena IA (Treino PvE)</Text>
+            <Text style={styles.pveSubText}>
+              Enfrente um bot aleatório • Sem alteração de Elo
+            </Text>
           </TouchableOpacity>
 
           {/* Sala Privada (Casual) */}
@@ -467,6 +522,11 @@ export function LobbyScreen({
         repo={repo}
         onClose={() => setStatsModalTab(null)}
       />
+
+      <PatchNotesModal
+        visible={showPatchNotes}
+        onClose={() => setShowPatchNotes(false)}
+      />
     </ScrollView>
   );
 }
@@ -495,6 +555,24 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     marginTop: 2,
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  patchBtn: {
+    backgroundColor: '#1e3a8a',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#3b82f6',
+  },
+  patchBtnText: {
+    color: '#93c5fd',
+    fontWeight: '800',
+    fontSize: 12,
   },
   logoutBtn: {
     backgroundColor: '#1e293b',
@@ -580,6 +658,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 2,
   },
+  pveSingleBtn: {
+    backgroundColor: '#0f766e',
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#14b8a6',
+  },
+  pveSubText: {
+    color: '#ccfbf1',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
   cardSection: {
     backgroundColor: '#1e293b',
     padding: 14,
@@ -594,7 +686,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   secondaryBtn: {
-    backgroundColor: '#0f766e',
+    backgroundColor: '#334155',
     paddingVertical: 12,
     borderRadius: 10,
     alignItems: 'center',

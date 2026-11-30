@@ -10,8 +10,10 @@ async function applyRankedElo(
   supabase: ReturnType<typeof getAdminClient>,
   winner: 'BLUE' | 'RED',
   bluePlayerId: string,
-  redPlayerId: string
+  redPlayerId: string | null
 ) {
+  if (!redPlayerId) return;
+
   const winnerId = winner === 'BLUE' ? bluePlayerId : redPlayerId;
   const loserId = winner === 'BLUE' ? redPlayerId : bluePlayerId;
 
@@ -38,6 +40,24 @@ async function applyRankedElo(
   }
 }
 
+function buildBotDeck(allowedCardIds: string[], deckMode: string): string[] {
+  if (allowedCardIds.length === 0) return [];
+
+  if (deckMode === 'fixed' && allowedCardIds.length >= 5) {
+    return allowedCardIds.slice(0, 5);
+  }
+
+  // Modo random_pool: embaralha o pool permitido; se tiver < 5 cartas únicas, completa repetindo
+  const shuffled = [...allowedCardIds].sort(() => Math.random() - 0.5);
+  const deck: string[] = [];
+
+  for (let i = 0; i < 5; i++) {
+    deck.push(shuffled[i % shuffled.length]);
+  }
+
+  return deck;
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -48,7 +68,7 @@ Deno.serve(async (req) => {
     const supabase = getAdminClient();
 
     // ------------------------------------------------------------------
-    // 1. GET_ACTIVE_MATCH (Verifica partida em andamento ou aplica W.O.)
+    // 1. GET_ACTIVE_MATCH (Apenas partidas PvP prendem na reconexão)
     // ------------------------------------------------------------------
     if (action === 'get_active_match') {
       const sessionToken = String(params.session_token ?? '').trim();
@@ -70,6 +90,7 @@ Deno.serve(async (req) => {
         .from('matches')
         .select('*')
         .eq('status', 'active')
+        .eq('is_pve', false)
         .or(`blue_player_id.eq.${user.id},red_player_id.eq.${user.id}`)
         .order('created_at', { ascending: false })
         .limit(1)
@@ -82,7 +103,6 @@ Deno.serve(async (req) => {
       const elapsedSec =
         (Date.now() - new Date(match.turn_started_at).getTime()) / 1000;
 
-      // Se passou de 3 minutos (180s) sem movimento, encerra por W.O.
       if (elapsedSec >= 180) {
         const winner: 'BLUE' | 'RED' =
           match.current_turn === 'BLUE' ? 'RED' : 'BLUE';
@@ -129,7 +149,7 @@ Deno.serve(async (req) => {
     const user = await requireUserByToken(supabase, params.session_token);
 
     // ------------------------------------------------------------------
-    // 2. CREATE_MATCH (Cria partida ranqueada ou sala privada)
+    // 2. CREATE_MATCH (Partida PvP ranqueada ou sala privada)
     // ------------------------------------------------------------------
     if (action === 'create_match') {
       const roomCode = String(params.room_code ?? '').trim();
@@ -143,7 +163,6 @@ Deno.serve(async (req) => {
         return errorResponse('Dados inválidos para criar partida.');
       }
 
-      // Evita duplicação caso ambos os clientes enviem criação na mesma janela de 20s
       const twentySecondsAgo = new Date(Date.now() - 20_000).toISOString();
       const { data: existing } = await supabase
         .from('matches')
@@ -173,6 +192,7 @@ Deno.serve(async (req) => {
         .insert({
           room_code: roomCode,
           is_ranked: isRanked,
+          is_pve: false,
           blue_player_id: blueId,
           red_player_id: redId,
           blue_username: blueName,
@@ -191,7 +211,84 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
-    // 3. SUBMIT_TURN (Registra jogada, vira turno e finaliza no turno 9)
+    // 3. CREATE_PVE_MATCH (Partida contra Bot da fila PvE dedicada)
+    // ------------------------------------------------------------------
+    if (action === 'create_pve_match') {
+      const specificBotId = params.bot_profile_id
+        ? String(params.bot_profile_id)
+        : null;
+      const tier = params.tier ? String(params.tier).toUpperCase() : null;
+      const blueDeck = Array.isArray(params.blue_deck) ? params.blue_deck : [];
+
+      if (blueDeck.length !== 5) {
+        return errorResponse('Selecione um baralho válido de 5 cartas.');
+      }
+
+      let query = supabase
+        .from('bot_profiles')
+        .select('*')
+        .eq('is_active', true);
+
+      if (specificBotId) {
+        query = query.eq('id', specificBotId);
+      } else if (tier) {
+        query = query.eq('tier', tier);
+      }
+
+      const { data: bots, error: botErr } = await query;
+
+      if (botErr || !bots || bots.length === 0) {
+        return errorResponse('Nenhum oponente de IA disponível no momento.');
+      }
+
+      const chosenBot = bots[Math.floor(Math.random() * bots.length)];
+
+      // Garante cartas caso o pool do bot esteja vazio por algum erro de cadastro
+      let cardPool: string[] = Array.isArray(chosenBot.allowed_card_ids)
+        ? chosenBot.allowed_card_ids
+        : [];
+
+      if (cardPool.length === 0) {
+        const { data: fallbackCards } = await supabase
+          .from('cards')
+          .select('id')
+          .limit(10);
+        cardPool = (fallbackCards ?? []).map((c) => c.id);
+      }
+
+      const botDeck = buildBotDeck(cardPool, chosenBot.deck_mode);
+      const roomCode = `PVE-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+      const { data: created, error: createError } = await supabase
+        .from('matches')
+        .insert({
+          room_code: roomCode,
+          is_ranked: false,
+          is_pve: true,
+          blue_player_id: user.id,
+          red_player_id: null,
+          blue_username: user.username,
+          red_username: `${chosenBot.display_name} (IA)`,
+          blue_deck_ids: blueDeck,
+          red_deck_ids: botDeck,
+          bot_profile_id: chosenBot.id,
+          bot_algorithm: chosenBot.algorithm,
+        })
+        .select('id')
+        .single();
+
+      if (createError || !created) {
+        return errorResponse(createError?.message || 'Erro ao iniciar duelo PvE.');
+      }
+
+      return jsonResponse({
+        id: created.id,
+        bot_profile: chosenBot,
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // 4. SUBMIT_TURN (Suporta turno humano e turno do Bot em PvE)
     // ------------------------------------------------------------------
     if (action === 'submit_turn') {
       const matchId = String(params.match_id ?? '');
@@ -214,28 +311,42 @@ Deno.serve(async (req) => {
       }
 
       let playerSide: 'BLUE' | 'RED';
-      if (match.blue_player_id === user.id) {
-        playerSide = 'BLUE';
-      } else if (match.red_player_id === user.id) {
-        playerSide = 'RED';
-      } else {
-        return errorResponse('Você não participa desta partida.');
-      }
 
-      if (match.current_turn !== playerSide) {
-        return errorResponse('Não é o seu turno.');
+      if (match.is_pve) {
+        // No PvE, o dono da partida (BLUE) também submete o movimento calculado pelo bot (RED)
+        if (match.blue_player_id !== user.id) {
+          return errorResponse('Você não participa desta partida.');
+        }
+        playerSide = match.current_turn;
+      } else {
+        if (match.blue_player_id === user.id) {
+          playerSide = 'BLUE';
+        } else if (match.red_player_id === user.id) {
+          playerSide = 'RED';
+        } else {
+          return errorResponse('Você não participa desta partida.');
+        }
+
+        if (match.current_turn !== playerSide) {
+          return errorResponse('Não é o seu turno.');
+        }
       }
 
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
-      const timeSpentMs = Math.max(
-        0,
-        Math.round(now - new Date(match.turn_started_at).getTime())
-      );
+
+      // Se for jogada do bot e o client enviou o tempo simulado de pensamento, usa ele
+      const timeSpentMs =
+        match.is_pve &&
+        playerSide === 'RED' &&
+        typeof params.simulated_think_ms === 'number'
+          ? Math.max(0, Math.round(params.simulated_think_ms))
+          : Math.max(0, Math.round(now - new Date(match.turn_started_at).getTime()));
 
       const logEntry = {
         turn: match.turn_number,
         player: playerSide,
+        actor_type: match.is_pve && playerSide === 'RED' ? 'bot' : 'human',
         card_id: cardId,
         cell_index: cellIndex,
         flipped_indices: flippedIndices,
@@ -285,7 +396,7 @@ Deno.serve(async (req) => {
           return errorResponse('Erro ao finalizar partida.');
         }
 
-        if (match.is_ranked && winner !== 'DRAW') {
+        if (match.is_ranked && !match.is_pve && winner !== 'DRAW') {
           await applyRankedElo(
             supabase,
             winner,
@@ -325,7 +436,7 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
-    // 4. EXPIRE_INACTIVE_MATCH (Encerra partida após 3 min de inatividade)
+    // 5. EXPIRE_INACTIVE_MATCH (Encerra partida após 3 min de inatividade)
     // ------------------------------------------------------------------
     if (action === 'expire_inactive_match') {
       const matchId = String(params.match_id ?? '');
@@ -343,7 +454,6 @@ Deno.serve(async (req) => {
       const elapsedSec =
         (Date.now() - new Date(match.turn_started_at).getTime()) / 1000;
 
-      // Só encerra se realmente já passaram ~3 minutos (179s)
       if (elapsedSec < 179) {
         return jsonResponse({ match });
       }
@@ -374,7 +484,6 @@ Deno.serve(async (req) => {
         .select('*')
         .maybeSingle();
 
-      // Se outro cliente encerrou milissegundos antes, apenas retorna o registro já salvo
       if (!updated) {
         const { data: alreadyClosed } = await supabase
           .from('matches')
@@ -384,7 +493,7 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: alreadyClosed });
       }
 
-      if (match.is_ranked) {
+      if (match.is_ranked && !match.is_pve) {
         await applyRankedElo(
           supabase,
           winner,

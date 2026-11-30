@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  ImageBackground, // <--- ALTERADO: adicionado ImageBackground
+  ImageBackground,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -11,7 +11,9 @@ import {
 import { CardView } from '../components/CardView';
 import { supabase } from '../lib/supabase';
 import { SupabaseCardRepository } from '../repositories/supabaseCardRepo';
-import { BoardCell, CardData, MatchRecord } from '../types/game';
+import { decideBotMove } from '../services/botEngine';
+import { resolveLinearCaptures } from '../services/gameEngine';
+import { BotProfile, CardData, MatchRecord } from '../types/game';
 
 interface MatchScreenProps {
   matchId: string;
@@ -24,12 +26,11 @@ interface MatchScreenProps {
   onExitMatch: () => void;
 }
 
-const INACTIVITY_LIMIT_SEC = 180; // 3 minutos
-const WARNING_THRESHOLD_SEC = 60; // Mostra timer nos últimos 60s
+const INACTIVITY_LIMIT_SEC = 180;
+const WARNING_THRESHOLD_SEC = 60;
 
-// <--- ALTERADO: Cole aqui a URL pública da imagem do tabuleiro no Supabase Storage
-// (Se preferir usar arquivo local em assets/, troque o source do ImageBackground por: require('../../assets/board.png'))
-const BOARD_IMAGE_URL: string | null = 'https://auzducmbonumgyvevlqi.supabase.co/storage/v1/object/public/KaoscardsImages/Tabuleiro.jpg';
+const BOARD_IMAGE_URL: string | null =
+  'https://auzducmbonumgyvevlqi.supabase.co/storage/v1/object/public/KaoscardsImages/Tabuleiro.jpg';
 
 export function MatchScreen({
   matchId,
@@ -40,6 +41,7 @@ export function MatchScreen({
   const { width: winWidth, height: winHeight } = useWindowDimensions();
 
   const [match, setMatch] = useState<MatchRecord | null>(null);
+  const [botProfile, setBotProfile] = useState<BotProfile | null>(null);
   const [blueCards, setBlueCards] = useState<CardData[]>([]);
   const [redCards, setRedCards] = useState<CardData[]>([]);
   const [selectedCardIdx, setSelectedCardIdx] = useState<number | null>(null);
@@ -51,6 +53,7 @@ export function MatchScreen({
 
   const expireTriggeredRef = useRef<string | null>(null);
   const rematchChannelRef = useRef<any>(null);
+  const botTurnLockRef = useRef<string | null>(null);
 
   useEffect(() => {
     setCurrentMatchId(matchId);
@@ -59,61 +62,152 @@ export function MatchScreen({
   useEffect(() => {
     let mounted = true;
     setMatch(null);
+    setBotProfile(null);
     setSelectedCardIdx(null);
     setRematchRequested(false);
     setOpponentWantsRematch(false);
+    setSubmitting(false);
+    botTurnLockRef.current = null;
+
+    let dbChannel: any = null;
+    let pollInterval: any = null;
 
     async function loadMatch() {
       const m = await repo.getMatchById(currentMatchId);
       if (!mounted) return;
       setMatch(m);
 
-      const [bCards, rCards] = await Promise.all([
+      const [bCards, rCards, loadedBot] = await Promise.all([
         repo.getCardsByIds(m.blue_deck_ids),
         repo.getCardsByIds(m.red_deck_ids),
+        m.is_pve && m.bot_profile_id
+          ? repo.getBotProfile(m.bot_profile_id)
+          : Promise.resolve(null),
       ]);
+
       if (!mounted) return;
       setBlueCards(bCards);
       setRedCards(rCards);
+      setBotProfile(loadedBot);
+
+      // Realtime e polling apenas para partidas PvP (evita race condition no PvE)
+      if (!m.is_pve) {
+        dbChannel = supabase
+          .channel(`match_db_${currentMatchId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'matches',
+              filter: `id=eq.${currentMatchId}`,
+            },
+            (payload) => {
+              if (mounted && payload.new) {
+                setMatch(payload.new as MatchRecord);
+              }
+            }
+          )
+          .subscribe();
+
+        pollInterval = setInterval(async () => {
+          try {
+            const latest = await repo.getMatchById(currentMatchId);
+            if (mounted) setMatch(latest);
+          } catch {}
+        }, 3000);
+      }
     }
 
     loadMatch();
 
-    const dbChannel = supabase
-      .channel(`match_db_${currentMatchId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'matches',
-          filter: `id=eq.${currentMatchId}`,
-        },
-        (payload) => {
-          if (mounted && payload.new) {
-            setMatch(payload.new as MatchRecord);
-          }
-        }
-      )
-      .subscribe();
-
-    const pollInterval = setInterval(async () => {
-      try {
-        const latest = await repo.getMatchById(currentMatchId);
-        if (mounted) setMatch(latest);
-      } catch {}
-    }, 3000);
-
     return () => {
       mounted = false;
-      supabase.removeChannel(dbChannel);
-      clearInterval(pollInterval);
+      if (dbChannel) supabase.removeChannel(dbChannel);
+      if (pollInterval) clearInterval(pollInterval);
     };
   }, [currentMatchId, repo]);
 
-  // Canal de Revanche Rápida para salas privadas
+  // Execução blindada do turno do Bot em partidas PvE
   useEffect(() => {
-    if (!match || match.is_ranked) return;
+    if (
+      !match ||
+      !match.is_pve ||
+      match.status !== 'active' ||
+      match.current_turn !== 'RED' ||
+      !botProfile ||
+      redCards.length === 0 ||
+      blueCards.length === 0
+    ) {
+      return;
+    }
+
+    const turnKey = `${match.id}_T${match.turn_number}`;
+    if (botTurnLockRef.current === turnKey) {
+      return;
+    }
+    botTurnLockRef.current = turnKey;
+
+    async function runBotTurn() {
+      setSubmitting(true);
+      try {
+        const move = decideBotMove({
+          board: match!.board_state,
+          botCards: redCards,
+          botUsedIndices: match!.red_used_indices,
+          humanCards: blueCards,
+          humanUsedIndices: match!.blue_used_indices,
+          profile: botProfile!,
+        });
+
+        await new Promise((resolve) =>
+          setTimeout(resolve, move.simulatedThinkMs)
+        );
+
+        const boardWithCard = [...match!.board_state];
+        boardWithCard[move.cellIndex] = { card: move.card, owner: 'RED' };
+
+        const { nextBoard, flipped } = resolveLinearCaptures(
+          boardWithCard,
+          move.cellIndex,
+          move.card,
+          'RED'
+        );
+
+        const updated = await repo.submitTurn(
+          user.session_token,
+          match!.id,
+          move.cardIndex,
+          move.card.id,
+          move.cellIndex,
+          nextBoard,
+          flipped,
+          move.simulatedThinkMs
+        );
+
+        setMatch(updated);
+      } catch (err) {
+        console.error('Erro no turno do bot:', err);
+        botTurnLockRef.current = null; // Libera trava para tentar novamente se houve falha de rede
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
+    runBotTurn();
+  }, [
+    match?.id,
+    match?.turn_number,
+    match?.current_turn,
+    match?.status,
+    botProfile,
+    redCards.length,
+    blueCards.length,
+  ]);
+
+  // Canal de Revanche Rápida para salas privadas (PvP casual)
+  useEffect(() => {
+    if (!match || match.is_ranked || match.is_pve) return;
 
     const channel = supabase.channel(`rematch_${match.id}`);
     channel
@@ -134,11 +228,11 @@ export function MatchScreen({
       supabase.removeChannel(channel);
       rematchChannelRef.current = null;
     };
-  }, [match?.id, match?.is_ranked, user.id]);
+  }, [match?.id, match?.is_ranked, match?.is_pve, user.id]);
 
-  // Verifica o limite de 3 minutos de inatividade
+  // Verifica o limite de 3 minutos de inatividade (apenas PvP)
   useEffect(() => {
-    if (!match || match.status !== 'active') return;
+    if (!match || match.status !== 'active' || match.is_pve) return;
 
     const tick = async () => {
       const startedMs = new Date(match.turn_started_at).getTime();
@@ -175,7 +269,6 @@ export function MatchScreen({
     );
   }
 
-  // Cálculo responsivo para caber em qualquer altura/largura de tela sem cortar
   const containerWidth = Math.min(winWidth, 520);
   const handHeight = winHeight < 660 ? 70 : 84;
   const maxBoardByHeight = winHeight - (handHeight * 2 + 165);
@@ -198,38 +291,6 @@ export function MatchScreen({
   const myScore = board.filter((c) => c?.owner === mySide).length;
   const oppScore = board.filter((c) => c?.owner === oppSide).length;
 
-  const resolveCaptures = (
-    currentBoard: (BoardCell | null)[],
-    placedIdx: number,
-    placedCard: CardData,
-    owner: 'BLUE' | 'RED'
-  ) => {
-    const nextBoard = [...currentBoard];
-    const flipped: number[] = [];
-    const row = Math.floor(placedIdx / 3);
-    const col = placedIdx % 3;
-
-    const checks = [
-      { cond: row > 0, target: placedIdx - 3, atk: placedCard.stats.north, defKey: 'south' as const },
-      { cond: row < 2, target: placedIdx + 3, atk: placedCard.stats.south, defKey: 'north' as const },
-      { cond: col > 0, target: placedIdx - 1, atk: placedCard.stats.west, defKey: 'east' as const },
-      { cond: col < 2, target: placedIdx + 1, atk: placedCard.stats.east, defKey: 'west' as const },
-    ];
-
-    for (const chk of checks) {
-      if (!chk.cond) continue;
-      const neighbor = nextBoard[chk.target];
-      if (neighbor && neighbor.owner !== owner) {
-        if (chk.atk > neighbor.card.stats[chk.defKey]) {
-          nextBoard[chk.target] = { ...neighbor, owner };
-          flipped.push(chk.target);
-        }
-      }
-    }
-
-    return { nextBoard, flipped };
-  };
-
   const handleCellPress = async (cellIdx: number) => {
     if (!isMyTurn || submitting || selectedCardIdx === null) return;
     if (board[cellIdx] !== null) return;
@@ -242,7 +303,7 @@ export function MatchScreen({
       const boardWithCard = [...board];
       boardWithCard[cellIdx] = { card: chosenCard, owner: mySide };
 
-      const { nextBoard, flipped } = resolveCaptures(
+      const { nextBoard, flipped } = resolveLinearCaptures(
         boardWithCard,
         cellIdx,
         chosenCard,
@@ -268,6 +329,20 @@ export function MatchScreen({
     }
   };
 
+  const handlePvERematch = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await repo.createPvEMatch(
+        user.session_token,
+        match.blue_deck_ids
+      );
+      setCurrentMatchId(res.id);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleRematchClick = async () => {
     if (!rematchChannelRef.current || submitting) return;
     setRematchRequested(true);
@@ -285,7 +360,7 @@ export function MatchScreen({
           user.session_token,
           `${match.room_code}-R${Date.now().toString().slice(-3)}`,
           false,
-          match.red_player_id,
+          match.red_player_id!,
           match.blue_player_id,
           match.red_deck_ids,
           match.blue_deck_ids
@@ -307,7 +382,9 @@ export function MatchScreen({
   const oppName =
     mySide === 'BLUE' ? match.red_username : match.blue_username;
   const isExpiring =
-    match.status === 'active' && secondsLeft <= WARNING_THRESHOLD_SEC;
+    match.status === 'active' &&
+    !match.is_pve &&
+    secondsLeft <= WARNING_THRESHOLD_SEC;
 
   return (
     <View style={styles.container}>
@@ -322,9 +399,18 @@ export function MatchScreen({
 
         <View style={styles.centerHud}>
           <Text style={styles.modeTag}>
-            {match.is_ranked ? 'RANQUEADA' : 'CASUAL'}
+            {match.is_pve
+              ? 'ARENA IA'
+              : match.is_ranked
+              ? 'RANQUEADA'
+              : 'CASUAL'}
           </Text>
           <Text style={styles.turnCounter}>Turno {match.turn_number}/9</Text>
+          {match.is_pve && match.status === 'active' && (
+            <TouchableOpacity onPress={onExitMatch} style={styles.exitPvEBtn}>
+              <Text style={styles.exitPvEText}>Sair</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         <View style={[styles.playerTag, { alignItems: 'flex-end' }]}>
@@ -335,11 +421,13 @@ export function MatchScreen({
         </View>
       </View>
 
-      {/* Turn Indicator + Timer apenas quando faltam <= 60s para os 3 minutos */}
+      {/* Turn Indicator */}
       <View style={styles.turnBanner}>
         <Text style={styles.turnText}>
           {isMyTurn
             ? 'Seu turno! Escolha uma carta e toque no tabuleiro'
+            : match.is_pve
+            ? `🤖 ${oppName} está calculando a jogada...`
             : `Aguardando jogada de ${oppName}...`}
         </Text>
 
@@ -371,7 +459,7 @@ export function MatchScreen({
         })}
       </View>
 
-      {/* <--- ALTERADO: Tabuleiro 3x3 agora usa ImageBackground */}
+      {/* Tabuleiro 3x3 */}
       <ImageBackground
         source={BOARD_IMAGE_URL ? { uri: BOARD_IMAGE_URL } : undefined}
         resizeMode="cover"
@@ -441,7 +529,11 @@ export function MatchScreen({
             )}
 
             <Text style={styles.eloInfoText}>
-              {!match.is_ranked
+              {match.is_pve
+                ? `Arena IA • ${botProfile?.display_name ?? 'Bot'} (v${
+                    botProfile?.version ?? 1
+                  })`
+                : !match.is_ranked
                 ? 'Partida Casual • Nenhum ponto de Elo alterado'
                 : match.winner === 'DRAW'
                 ? 'Empate Ranqueado • 0 Pontos'
@@ -450,20 +542,34 @@ export function MatchScreen({
                 : '-10 Pontos de Elo'}
             </Text>
 
-            {!match.is_ranked && (
+            {match.is_pve ? (
               <TouchableOpacity
                 style={styles.rematchBtn}
-                disabled={submitting || (rematchRequested && !opponentWantsRematch)}
-                onPress={handleRematchClick}
+                disabled={submitting}
+                onPress={handlePvERematch}
               >
                 <Text style={styles.modalBtnText}>
-                  {opponentWantsRematch
-                    ? '🔥 Aceitar Revanche Agora!'
-                    : rematchRequested
-                    ? 'Aguardando oponente aceitar...'
-                    : '🔄 Revanche Rápida'}
+                  🔄 Jogar Novamente (Novo Oponente IA)
                 </Text>
               </TouchableOpacity>
+            ) : (
+              !match.is_ranked && (
+                <TouchableOpacity
+                  style={styles.rematchBtn}
+                  disabled={
+                    submitting || (rematchRequested && !opponentWantsRematch)
+                  }
+                  onPress={handleRematchClick}
+                >
+                  <Text style={styles.modalBtnText}>
+                    {opponentWantsRematch
+                      ? '🔥 Aceitar Revanche Agora!'
+                      : rematchRequested
+                      ? 'Aguardando oponente aceitar...'
+                      : '🔄 Revanche Rápida'}
+                  </Text>
+                </TouchableOpacity>
+              )
             )}
 
             <TouchableOpacity style={styles.lobbyBtn} onPress={onExitMatch}>
@@ -523,6 +629,7 @@ const styles = StyleSheet.create({
   centerHud: {
     alignItems: 'center',
     paddingHorizontal: 8,
+    gap: 2,
   },
   modeTag: {
     color: '#60a5fa',
@@ -533,7 +640,18 @@ const styles = StyleSheet.create({
     color: '#94a3b8',
     fontSize: 11,
     fontWeight: '700',
+  },
+  exitPvEBtn: {
     marginTop: 2,
+    backgroundColor: '#334155',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  exitPvEText: {
+    color: '#e2e8f0',
+    fontSize: 10,
+    fontWeight: '700',
   },
   turnBanner: {
     alignItems: 'center',
@@ -590,7 +708,6 @@ const styles = StyleSheet.create({
   usedSlot: {
     opacity: 0.18,
   },
-  // <--- ALTERADO: overflow hidden + células semitransparentes para mostrar a imagem do tabuleiro
   board: {
     alignSelf: 'center',
     backgroundColor: '#1e293b',

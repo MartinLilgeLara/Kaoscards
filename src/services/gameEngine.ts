@@ -1,4 +1,4 @@
-import { Board, CardData, PlayedCard, PlayerColor, Position } from '../types/game';
+import { Board, BoardCell, CardData, PlayedCard, PlayerColor, Position } from '../types/game';
 
 export class GameEngine {
   static createEmptyBoard(): Board {
@@ -69,4 +69,36 @@ export class GameEngine {
 
     return scores;
   }
+  
+}
+export function resolveLinearCaptures(
+  currentBoard: (BoardCell | null)[],
+  placedIdx: number,
+  placedCard: CardData,
+  owner: PlayerColor
+): { nextBoard: (BoardCell | null)[]; flipped: number[] } {
+  const nextBoard = [...currentBoard];
+  const flipped: number[] = [];
+  const row = Math.floor(placedIdx / 3);
+  const col = placedIdx % 3;
+
+  const checks = [
+    { cond: row > 0, target: placedIdx - 3, atk: placedCard.stats.north, defKey: 'south' as const },
+    { cond: row < 2, target: placedIdx + 3, atk: placedCard.stats.south, defKey: 'north' as const },
+    { cond: col > 0, target: placedIdx - 1, atk: placedCard.stats.west, defKey: 'east' as const },
+    { cond: col < 2, target: placedIdx + 1, atk: placedCard.stats.east, defKey: 'west' as const },
+  ];
+
+  for (const chk of checks) {
+    if (!chk.cond) continue;
+    const neighbor = nextBoard[chk.target];
+    if (neighbor && neighbor.owner !== owner) {
+      if (chk.atk > neighbor.card.stats[chk.defKey]) {
+        nextBoard[chk.target] = { ...neighbor, owner };
+        flipped.push(chk.target);
+      }
+    }
+  }
+
+  return { nextBoard, flipped };
 }
