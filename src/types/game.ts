@@ -1,4 +1,7 @@
 export type PlayerColor = 'BLUE' | 'RED';
+export type BotTier = 'EASY' | 'MEDIUM' | 'HARD';
+export type BotAlgorithm = 'random_pure' | 'greedy_flips' | 'corner_defender' | 'minimax_d3';
+
 
 export interface CardStats {
   north: number;
@@ -74,7 +77,7 @@ export interface MatchRecord {
   is_ranked: boolean;
   status: 'active' | 'finished' | 'abandoned';
   blue_player_id: string;
-  red_player_id: string;
+  red_player_id: string | null;
   blue_username: string;
   red_username: string;
   blue_deck_ids: string[];
@@ -88,6 +91,9 @@ export interface MatchRecord {
   turn_started_at: string;
   turns_log?: any[];
   finished_at?: string | null;
+  is_pve?: boolean;
+  bot_profile_id?: string | null;
+  bot_algorithm?: string | null;
 }
 
 export interface LeaderboardEntry {
@@ -97,4 +103,31 @@ export interface LeaderboardEntry {
   role: string;
   ranked_wins: number;
   ranked_matches: number;
+}
+
+export interface BotProfile {
+  id: string;
+  persona_slug: string;
+  version: number;
+  display_name: string;
+  tier: BotTier;
+  algorithm: BotAlgorithm;
+  allowed_card_ids: string[];
+  deck_mode: 'fixed' | 'random_pool';
+  mistake_chance: number;
+  think_time_min_ms: number;
+  think_time_max_ms: number;
+  is_active: boolean;
+  notes?: string | null;
+}
+export interface BotAnalyticsStats {
+  matches: number;
+  botWins: number;
+  humanWins: number;
+  draws: number;
+  bot_win_rate: number;
+}
+
+export interface BotAnalyticsEntry extends BotProfile {
+  stats: BotAnalyticsStats;
 }

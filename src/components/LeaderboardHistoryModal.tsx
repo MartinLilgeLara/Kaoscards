@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { SupabaseCardRepository } from '../repositories/supabaseCardRepo';
-import { LeaderboardEntry, MatchRecord } from '../types/game';
+import { BoardCell, CardData, LeaderboardEntry, MatchRecord } from '../types/game';
 import { CardView } from './CardView';
 
 interface LeaderboardHistoryModalProps {
@@ -24,6 +24,13 @@ interface LeaderboardHistoryModalProps {
   onClose: () => void;
 }
 
+interface ReplayFrame {
+  step: number; // 0 = início, 1..N = após cada jogada
+  board: (BoardCell | null)[];
+  label: string;
+  highlightCell?: number;
+}
+
 export function LeaderboardHistoryModal({
   visible,
   initialTab,
@@ -34,7 +41,9 @@ export function LeaderboardHistoryModal({
   const [activeTab, setActiveTab] = useState<'RANKING' | 'HISTORY'>(initialTab);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [history, setHistory] = useState<MatchRecord[]>([]);
+  const [cardsMap, setCardsMap] = useState<Record<string, CardData>>({});
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
+  const [replayStep, setReplayStep] = useState<number>(0);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -56,6 +65,28 @@ export function LeaderboardHistoryModal({
         if (!mounted) return;
         setLeaderboard(lb);
         setHistory(hist);
+
+        // Coleta todos os IDs de cartas das últimas 10 partidas para exibir nomes e artes no replay
+        const allCardIds = new Set<string>();
+        for (const m of hist) {
+          (m.blue_deck_ids ?? []).forEach((id) => allCardIds.add(id));
+          (m.red_deck_ids ?? []).forEach((id) => allCardIds.add(id));
+          if (Array.isArray(m.turns_log)) {
+            m.turns_log.forEach((t: any) => {
+              if (t?.card_id) allCardIds.add(t.card_id);
+            });
+          }
+        }
+
+        if (allCardIds.size > 0) {
+          const cardsList = await repo.getCardsByIds(Array.from(allCardIds));
+          if (!mounted) return;
+          const map: Record<string, CardData> = {};
+          for (const c of cardsList) {
+            map[c.id] = c;
+          }
+          setCardsMap(map);
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -68,6 +99,87 @@ export function LeaderboardHistoryModal({
       mounted = false;
     };
   }, [visible, user.session_token, repo]);
+
+  // Reconstrói todos os estados do tabuleiro turno a turno a partir do turns_log
+  const buildReplayFrames = (m: MatchRecord): ReplayFrame[] => {
+    const frames: ReplayFrame[] = [
+      {
+        step: 0,
+        board: Array(9).fill(null),
+        label: 'Início da partida (Tabuleiro vazio)',
+      },
+    ];
+
+    const logs = Array.isArray(m.turns_log) ? m.turns_log : [];
+    if (logs.length === 0) {
+      frames.push({
+        step: 1,
+        board: m.board_state,
+        label: 'Estado final da partida',
+      });
+      return frames;
+    }
+
+    let currentBoard: (BoardCell | null)[] = Array(9).fill(null);
+
+    logs.forEach((t: any, idx: number) => {
+      const sideLabel = t.player === 'BLUE' ? 'Azul' : 'Vermelho';
+
+      if (t.event === 'INACTIVITY_TIMEOUT_3M') {
+        frames.push({
+          step: idx + 1,
+          board: [...currentBoard],
+          label: `T${t.turn}: ${sideLabel} excedeu 3 min (W.O.)`,
+        });
+        return;
+      }
+
+      const nextBoard = [...currentBoard];
+      const cellIdx = Number(t.cell_index);
+      const playedCard = cardsMap[t.card_id];
+      const cardName = playedCard?.name || 'Carta';
+      const owner: 'BLUE' | 'RED' = t.player === 'BLUE' ? 'BLUE' : 'RED';
+
+      if (playedCard && cellIdx >= 0 && cellIdx < 9) {
+        nextBoard[cellIdx] = { card: playedCard, owner };
+      }
+
+      const flipped: number[] = Array.isArray(t.flipped_indices)
+        ? t.flipped_indices
+        : [];
+      for (const fIdx of flipped) {
+        if (nextBoard[fIdx]) {
+          nextBoard[fIdx] = { ...nextBoard[fIdx]!, owner };
+        }
+      }
+
+      currentBoard = nextBoard;
+
+      const flipSuffix =
+        flipped.length > 0 ? ` (virou ${flipped.length})` : '';
+
+      frames.push({
+        step: idx + 1,
+        board: nextBoard,
+        highlightCell: cellIdx,
+        label: `T${t.turn}: ${sideLabel} jogou ${cardName} na casa ${
+          cellIdx + 1
+        }${flipSuffix}`,
+      });
+    });
+
+    return frames;
+  };
+
+  const handleToggleExpand = (m: MatchRecord) => {
+    if (expandedMatchId === m.id) {
+      setExpandedMatchId(null);
+      return;
+    }
+    const totalSteps = Array.isArray(m.turns_log) ? m.turns_log.length : 0;
+    setExpandedMatchId(m.id);
+    setReplayStep(totalSteps); // Abre já mostrando o estado final, permitindo voltar turno a turno
+  };
 
   const formatDate = (iso?: string | null) => {
     if (!iso) return '';
@@ -176,7 +288,7 @@ export function LeaderboardHistoryModal({
             <ScrollView contentContainerStyle={styles.listContent}>
               {history.length === 0 ? (
                 <Text style={styles.emptyText}>
-                  Você ainda não concluiu nenhuma partida online.
+                  Você ainda não concluiu nenhuma partida.
                 </Text>
               ) : (
                 history.map((m) => {
@@ -185,32 +297,27 @@ export function LeaderboardHistoryModal({
                   const oppName =
                     mySide === 'BLUE' ? m.red_username : m.blue_username;
 
-                  const myBoard = m.board_state.filter(
+                  const myScore = m.board_state.filter(
                     (c) => c?.owner === mySide
                   ).length;
-                  const oppBoard = m.board_state.filter(
+                  const oppScore = m.board_state.filter(
                     (c) => c?.owner === oppSide
                   ).length;
-                  const myUsed =
-                    mySide === 'BLUE'
-                      ? m.blue_used_indices.length
-                      : m.red_used_indices.length;
-                  const oppUsed =
-                    oppSide === 'BLUE'
-                      ? m.blue_used_indices.length
-                      : m.red_used_indices.length;
-
-                    const myScore = myBoard;
-                    const oppScore = oppBoard;
 
                   const isWin = m.winner === mySide;
                   const isDraw = m.winner === 'DRAW';
                   const isExpanded = expandedMatchId === m.id;
 
+                  const frames = isExpanded ? buildReplayFrames(m) : [];
+                  const safeStep = Math.min(
+                    Math.max(0, replayStep),
+                    Math.max(0, frames.length - 1)
+                  );
+                  const currentFrame = frames[safeStep];
+
                   return (
-                    <TouchableOpacity
+                    <View
                       key={m.id}
-                      activeOpacity={0.85}
                       style={[
                         styles.matchCard,
                         isDraw
@@ -219,90 +326,141 @@ export function LeaderboardHistoryModal({
                           ? styles.matchWin
                           : styles.matchLoss,
                       ]}
-                      onPress={() =>
-                        setExpandedMatchId(isExpanded ? null : m.id)
-                      }
                     >
-                      <View style={styles.matchTopRow}>
-                        <Text
-                          style={[
-                            styles.outcomeBadge,
-                            isDraw
-                              ? styles.drawText
-                              : isWin
-                              ? styles.winText
-                              : styles.lossText,
-                          ]}
-                        >
-                          {isDraw ? 'EMPATE' : isWin ? 'VITÓRIA' : 'DERROTA'}
-                          {m.status === 'abandoned' ? ' (W.O.)' : ''}
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => handleToggleExpand(m)}
+                      >
+                        <View style={styles.matchTopRow}>
+                          <Text
+                            style={[
+                              styles.outcomeBadge,
+                              isDraw
+                                ? styles.drawText
+                                : isWin
+                                ? styles.winText
+                                : styles.lossText,
+                            ]}
+                          >
+                            {isDraw ? 'EMPATE' : isWin ? 'VITÓRIA' : 'DERROTA'}
+                            {m.status === 'abandoned' ? ' (W.O.)' : ''}
+                          </Text>
+
+                          <Text style={styles.matchMode}>
+                            {m.is_pve
+                              ? '🤖 Arena IA'
+                              : m.is_ranked
+                              ? '⚔️ Ranqueada'
+                              : '🤝 Casual'}{' '}
+                            • {formatDate(m.finished_at)}
+                          </Text>
+                        </View>
+
+                        <View style={styles.matchMainRow}>
+                          <Text style={styles.matchVs}>vs {oppName}</Text>
+                          <Text style={styles.matchScore}>
+                            {m.status === 'abandoned'
+                              ? 'W.O.'
+                              : `${myScore} × ${oppScore}`}
+                          </Text>
+                        </View>
+
+                        <Text style={styles.tapHint}>
+                          {isExpanded
+                            ? '▲ Fechar replay'
+                            : '▼ Analisar jogada por jogada'}
                         </Text>
+                      </TouchableOpacity>
 
-                        <Text style={styles.matchMode}>
-                          {m.is_ranked ? '⚔️ Ranqueada' : '🤝 Casual'} •{' '}
-                          {formatDate(m.finished_at)}
-                        </Text>
-                      </View>
-
-                      <View style={styles.matchMainRow}>
-                        <Text style={styles.matchVs}>vs {oppName}</Text>
-                        <Text style={styles.matchScore}>
-                          {m.status === 'abandoned'
-                            ? 'W.O.'
-                            : `${myScore} × ${oppScore}`}
-                        </Text>
-                      </View>
-
-                      <Text style={styles.tapHint}>
-                        {isExpanded
-                          ? '▲ Ocultar tabuleiro e jogadas'
-                          : '▼ Ver tabuleiro final e turnos'}
-                      </Text>
-
-                      {/* Detalhes expandidos: Tabuleiro Final + Log de Turnos */}
-                      {isExpanded && (
+                      {/* Replay Interativo Turno a Turno */}
+                      {isExpanded && currentFrame && (
                         <View style={styles.detailsBox}>
-                          <Text style={styles.detailsTitle}>Tabuleiro Final</Text>
-                          <View style={styles.miniBoard}>
-                            {m.board_state.map((cell, idx) => (
-                              <View key={idx} style={styles.miniCell}>
-                                {cell && (
-                                  <CardView
-                                    card={cell.card}
-                                    owner={cell.owner}
-                                    compact
-                                  />
-                                )}
-                              </View>
-                            ))}
+                          {/* Controles de Navegação do Replay */}
+                          <View style={styles.replayControls}>
+                            <TouchableOpacity
+                              style={[
+                                styles.stepBtn,
+                                safeStep === 0 && styles.stepBtnDisabled,
+                              ]}
+                              disabled={safeStep === 0}
+                              onPress={() => setReplayStep(safeStep - 1)}
+                            >
+                              <Text style={styles.stepBtnText}>◀ Anterior</Text>
+                            </TouchableOpacity>
+
+                            <Text style={styles.stepCounter}>
+                              Jogada {safeStep}/{frames.length - 1}
+                            </Text>
+
+                            <TouchableOpacity
+                              style={[
+                                styles.stepBtn,
+                                safeStep >= frames.length - 1 &&
+                                  styles.stepBtnDisabled,
+                              ]}
+                              disabled={safeStep >= frames.length - 1}
+                              onPress={() => setReplayStep(safeStep + 1)}
+                            >
+                              <Text style={styles.stepBtnText}>Próxima ▶</Text>
+                            </TouchableOpacity>
                           </View>
 
-                          {Array.isArray(m.turns_log) && m.turns_log.length > 0 && (
-                            <View style={styles.turnsList}>
-                              <Text style={styles.detailsTitle}>
-                                Registro Turno a Turno
-                              </Text>
-                              {m.turns_log.map((t: any, i: number) => (
-                                <Text key={i} style={styles.turnLogLine}>
-                                  {t.event === 'INACTIVITY_TIMEOUT_3M'
-                                    ? `• Turno ${t.turn}: ${
-                                        t.player === 'BLUE' ? 'Azul' : 'Vermelho'
-                                      } excedeu 3 min (W.O.)`
-                                    : `• T${t.turn}: ${
-                                        t.player === 'BLUE' ? 'Azul' : 'Vermelho'
-                                      } jogou na casa ${Number(t.cell_index) + 1}${
-                                        Array.isArray(t.flipped_indices) &&
-                                        t.flipped_indices.length > 0
-                                          ? ` (virou ${t.flipped_indices.length})`
-                                          : ''
-                                      }`}
-                                </Text>
-                              ))}
-                            </View>
-                          )}
+                          {/* Tabuleiro no Turno Selecionado */}
+                          <View style={styles.miniBoard}>
+                            {currentFrame.board.map((cell, idx) => {
+                              const isHighlighted =
+                                currentFrame.highlightCell === idx;
+                              return (
+                                <View
+                                  key={idx}
+                                  style={[
+                                    styles.miniCell,
+                                    isHighlighted && styles.miniCellHighlight,
+                                  ]}
+                                >
+                                  {cell && (
+                                    <CardView
+                                      card={cell.card}
+                                      owner={cell.owner}
+                                      compact
+                                    />
+                                  )}
+                                </View>
+                              );
+                            })}
+                          </View>
+
+                          {/* Lista Clicável de Turnos (com nome da carta + posição) */}
+                          <View style={styles.turnsList}>
+                            <Text style={styles.detailsTitle}>
+                              Linha do Tempo (toque para saltar)
+                            </Text>
+                            {frames.map((frame) => {
+                              const isCurrent = frame.step === safeStep;
+                              return (
+                                <TouchableOpacity
+                                  key={frame.step}
+                                  onPress={() => setReplayStep(frame.step)}
+                                  style={[
+                                    styles.turnRowItem,
+                                    isCurrent && styles.turnRowItemActive,
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.turnLogLine,
+                                      isCurrent && styles.turnLogLineActive,
+                                    ]}
+                                  >
+                                    • {frame.label}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
                         </View>
                       )}
-                    </TouchableOpacity>
+                    </View>
                   );
                 })
               )}
@@ -496,19 +654,50 @@ const styles = StyleSheet.create({
   },
   detailsBox: {
     marginTop: 8,
-    paddingTop: 8,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#334155',
-    gap: 8,
+    gap: 10,
+  },
+  replayControls: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#0f172a',
+    padding: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  stepBtn: {
+    backgroundColor: '#2563eb',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  stepBtnDisabled: {
+    backgroundColor: '#1e293b',
+    opacity: 0.45,
+  },
+  stepBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  stepCounter: {
+    color: '#facc15',
+    fontSize: 12,
+    fontWeight: '900',
   },
   detailsTitle: {
     color: '#cbd5e1',
     fontSize: 12,
     fontWeight: '800',
+    marginBottom: 4,
   },
   miniBoard: {
-    width: 210,
-    height: 210,
+    width: 222,
+    height: 222,
     alignSelf: 'center',
     backgroundColor: '#0f172a',
     padding: 4,
@@ -524,12 +713,33 @@ const styles = StyleSheet.create({
     backgroundColor: '#1e293b',
     borderRadius: 6,
     padding: 1,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  miniCellHighlight: {
+    borderColor: '#facc15',
   },
   turnsList: {
-    gap: 2,
+    gap: 4,
+  },
+  turnRowItem: {
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+  },
+  turnRowItemActive: {
+    backgroundColor: '#1e3a8a',
+    borderLeftWidth: 3,
+    borderLeftColor: '#facc15',
   },
   turnLogLine: {
     color: '#94a3b8',
     fontSize: 11,
+    fontWeight: '600',
+  },
+  turnLogLineActive: {
+    color: '#ffffff',
+    fontWeight: '800',
   },
 });

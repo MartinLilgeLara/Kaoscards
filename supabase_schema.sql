@@ -133,3 +133,54 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
   GRANT SELECT ON TABLES TO anon, authenticated;
+
+-- 1. Tabela de perfis versionados dos bots
+create table if not exists bot_profiles (
+  id uuid primary key default gen_random_uuid(),
+  persona_slug text not null,
+  version int not null default 1,
+  display_name text not null,
+  tier text not null check (tier in ('EASY', 'MEDIUM', 'HARD')),
+  algorithm text not null,
+  allowed_card_ids text[] not null default '{}',
+  deck_mode text not null default 'random_pool' check (deck_mode in ('fixed', 'random_pool')),
+  mistake_chance numeric(3,2) not null default 0.15,
+  think_time_min_ms int not null default 800,
+  think_time_max_ms int not null default 1800,
+  is_active boolean not null default true,
+  notes text null,
+  created_at timestamptz default now(),
+  unique (persona_slug, version)
+);
+
+-- Índice para acelerar a busca da fila PvE (apenas versões ativas)
+create index if not exists idx_bot_profiles_active_tier on bot_profiles (is_active, tier);
+
+-- 2. Ajuste na tabela matches para suportar PvE e apontar para a versão exata do bot
+alter table matches
+  alter column red_player_id drop not null,
+  add column if not exists is_pve boolean not null default false,
+  add column if not exists bot_profile_id uuid null references bot_profiles(id),
+  add column if not exists bot_algorithm text null;
+
+-- 3. Seed inicial de 3 bots usando cartas starter existentes
+insert into bot_profiles (persona_slug, version, display_name, tier, algorithm, allowed_card_ids, mistake_chance, notes)
+select
+  'ze_caos', 1, 'Zé Caos', 'EASY', 'random_pure',
+  array(select id from cards where rarity = 'starter'),
+  0.80, 'Seed inicial v1'
+where exists (select 1 from cards where rarity = 'starter');
+
+insert into bot_profiles (persona_slug, version, display_name, tier, algorithm, allowed_card_ids, mistake_chance, notes)
+select
+  'valeria_furia', 1, 'Valéria Fúria', 'MEDIUM', 'greedy_flips',
+  array(select id from cards where rarity = 'starter'),
+  0.25, 'Seed inicial v1'
+where exists (select 1 from cards where rarity = 'starter');
+
+insert into bot_profiles (persona_slug, version, display_name, tier, algorithm, allowed_card_ids, mistake_chance, notes)
+select
+  'oraculo_kaos', 1, 'Oráculo Kaos', 'HARD', 'minimax_d3',
+  array(select id from cards),
+  0.05, 'Seed inicial v1'
+where exists (select 1 from cards);
