@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Kaos Cards AI Lab — Evolução & Mapas de Calor</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    h1, h2, h3 { margin: 0 0 10px 0; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 18px; }
+    .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    input[type=range] { flex: 1; min-width: 240px; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+    .mini-card { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; }
+    .mini-card.in-deck { border-color: #facc15; box-shadow: 0 0 10px rgba(250,204,21,0.2); }
+    .heatmap { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; width: 132px; margin: 10px auto; }
+    .cell { height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 6px; font-weight: 800; font-size: 12px; border: 1px solid #334155; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #2563eb; }
+    .badge.gold { background: #ca8a04; color: #fff; }
+    .seq-box { background: #0f172a; padding: 10px; border-radius: 8px; font-size: 13px; line-height: 1.6; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 768px) { .two-col { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+    <div>
+      <h1>🧠 Kaos Cards AI Lab — Relatório de Evolução</h1>
+      <p style="color:#94a3b8; margin:0;">Explore geração por geração a troca de cartas, mapas de calor 3×3 e ordem das jogadas.</p>
+    </div>
+    <div>
+      <label style="font-size:12px; color:#94a3b8; display:block; margin-bottom:4px;">Carregar JSON manualmente:</label>
+      <input type="file" id="jsonFileInput" accept=".json" style="font-size:12px;" />
+    </div>
+  </div>
+
+  <div id="statusMsg" style="color:#facc15; margin-bottom:12px; font-size:13px;">Carregando checkpoints/evolution_report.json...</div>
+
+  <div id="appContent" style="display:none;">
+    <div class="card">
+      <div class="controls">
+        <strong>Geração: <span id="genLabel" style="color:#facc15;font-size:18px;">1</span> / <span id="maxGenLabel">60</span></strong>
+        <input type="range" id="genSlider" min="0" max="59" value="59" />
+        <span id="sparringBadge" class="badge">liga</span>
+      </div>
+      <div id="genSummary" style="margin-top:12px; color:#cbd5e1; font-size:14px;"></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>🏆 Deck Campeão & Estratégia Vencedora vs Oráculo</h3>
+        <div id="championDeckInfo" style="margin-bottom:10px; font-size:13px; color:#facc15;"></div>
+        <div class="two-col">
+          <div class="seq-box"><strong>🔵 Jogando como BLUE (1º):</strong><div id="seqBlue"></div></div>
+          <div class="seq-box"><strong>🔴 Jogando como RED (2º):</strong><div id="seqRed"></div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>🎯 Mapa de Calor Geral do Tabuleiro (Geração Selecionada)</h3>
+        <p style="font-size:12px; color:#94a3b8;">Total de jogadas em cada casa por toda a população nesta geração:</p>
+        <div id="globalBoardHeatmap" class="heatmap" style="width:190px;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>🃏 Todas as Cartas Disponíveis — Adoção, Turno Preferido & Mapa de Calor 3×3</h3>
+      <p style="font-size:12px; color:#94a3b8;">Cartas com borda dourada pertencem ao baralho campeão da geração selecionada.</p>
+      <div id="allCardsGrid" class="grid-cards"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let timeline = [];
+let cardsMeta = {};
+
+const slider = document.getElementById('genSlider');
+const statusMsg = document.getElementById('statusMsg');
+const appContent = document.getElementById('appContent');
+
+function renderHeatmap(container, counts) {
+  container.innerHTML = '';
+  const maxVal = Math.max(...counts, 1);
+  counts.forEach((val, idx) => {
+    const ratio = val / maxVal;
+    const div = document.createElement('div');
+    div.className = 'cell';
+    div.style.backgroundColor = `rgba(37, 99, 235, ${0.12 + ratio * 0.85})`;
+    div.title = `Casa ${idx + 1}: ${val} jogadas`;
+    div.textContent = val;
+    container.appendChild(div);
+  });
+}
+
+function renderGeneration(idx) {
+  const g = timeline[idx];
+  if (!g) return;
+
+  document.getElementById('genLabel').textContent = g.generation;
+  document.getElementById('sparringBadge').textContent = 'Fase: ' + g.sparring;
+
+  let auditHtml = '';
+  if (g.champion_audit) {
+    const a = g.champion_audit;
+    auditHtml = ` | <strong>Auditoria:</strong> BLUE (1º): <b>${a.win_rate_blue_1st}%</b> • RED (2º): <b>${a.win_rate_red_2nd}%</b> • Caos: ${a.by_opponent.random_pure}% • Valéria: ${a.by_opponent.greedy_flips}% • Bastião: ${a.by_opponent.corner_defender}% • Oráculo: <b>${a.by_opponent.minimax_d3}%</b>`;
+  }
+
+  document.getElementById('genSummary').innerHTML =
+    `Fitness Máx: <b>${g.best_fitness}</b> | Fitness Médio: <b>${g.avg_fitness}</b>${auditHtml}`;
+
+  const deckNames = g.champion_deck_ids.map(id => cardsMeta[id]?.name || id);
+  document.getElementById('championDeckInfo').textContent = 'Deck Campeão: ' + deckNames.join(' • ');
+
+  const seqBlue = g.champion_audit?.winning_play_order_examples?.BLUE || ['Auditoria completa a cada 5 gerações e na final'];
+  const seqRed = g.champion_audit?.winning_play_order_examples?.RED || ['Auditoria completa a cada 5 gerações e na final'];
+  document.getElementById('seqBlue').innerHTML = seqBlue.join('<br>');
+  document.getElementById('seqRed').innerHTML = seqRed.join('<br>');
+
+  renderHeatmap(document.getElementById('globalBoardHeatmap'), g.population_board_heatmap);
+
+  const grid = document.getElementById('allCardsGrid');
+  grid.innerHTML = '';
+
+  const sortedCards = Object.values(cardsMeta).sort((a, b) => {
+    const aCount = g.elite_deck_adoption[a.id] || 0;
+    const bCount = g.elite_deck_adoption[b.id] || 0;
+    return bCount - aCount;
+  });
+
+  sortedCards.forEach(c => {
+    const inChampDeck = g.champion_deck_ids.includes(c.id);
+    const adoption = g.elite_deck_adoption[c.id] || 0;
+    const genCardStat = g.population_cards_stats[c.id] || { plays: 0, wins: 0, heatmap: [0,0,0,0,0,0,0,0,0], turn_counts: [0,0,0,0,0,0,0,0,0] };
+    const wr = genCardStat.plays > 0 ? ((genCardStat.wins / genCardStat.plays) * 100).toFixed(1) : '0.0';
+
+    let favTurn = '-';
+    const maxT = Math.max(...genCardStat.turn_counts);
+    if (maxT > 0) favTurn = 'T' + (genCardStat.turn_counts.indexOf(maxT) + 1);
+
+    const cardDiv = document.createElement('div');
+    cardDiv.className = 'mini-card' + (inChampDeck ? ' in-deck' : '');
+    cardDiv.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>${c.name}</strong>
+        ${inChampDeck ? '<span class="badge gold">DECK CAMPEÃO</span>' : ''}
+      </div>
+      <div style="font-size:11px; color:#94a3b8; margin-top:3px;">N:${c.north} L:${c.east} S:${c.south} O:${c.west}</div>
+      <div style="font-size:12px; margin-top:6px;">
+        Elite: <b>${adoption}/80</b> • WR: <b>${wr}%</b> • Turno fav: <b>${favTurn}</b>
+      </div>
+      <div class="heatmap"></div>
+    `;
+    renderHeatmap(cardDiv.querySelector('.heatmap'), genCardStat.heatmap);
+    grid.appendChild(cardDiv);
+  });
+}
+
+function initReport(report) {
+  timeline = report.generations_timeline || [];
+  cardsMeta = report.cards_catalog || {};
+  if (!timeline.length) {
+    statusMsg.textContent = 'JSON vazio ou inválido.';
+    return;
+  }
+  statusMsg.style.display = 'none';
+  appContent.style.display = 'block';
+  slider.max = timeline.length - 1;
+  slider.value = timeline.length - 1;
+  document.getElementById('maxGenLabel').textContent = timeline[timeline.length - 1].generation;
+  renderGeneration(timeline.length - 1);
+}
+
+slider.addEventListener('input', (e) => renderGeneration(Number(e.target.value)));
+
+document.getElementById('jsonFileInput').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => initReport(JSON.parse(reader.result));
+  reader.readAsText(file);
+});
+
+// Tenta carregar automaticamente se aberto via servidor HTTP na pasta ai-lab/
+fetch('./checkpoints/evolution_report.json')
+  .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+  .then(data => initReport(data))
+  .catch(() => {
+    statusMsg.textContent = 'Selecione checkpoints/evolution_report.json no botão acima (ou rode: python -m http.server 8080 na pasta ai-lab).';
+  });
+</script>
+</body>
+</html>

@@ -42,3 +42,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Ambiente virtual Python (AI Lab)
+ai-lab/.venv/
+__pycache__/
+*.pyc
