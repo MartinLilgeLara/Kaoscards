@@ -7,7 +7,7 @@ import {
   SavedDeck,
   BotProfile,
   BotAnalyticsEntry,
-  BotTier
+  BotTier,
 } from '../types/game';
 import { ICardRepository } from './cardRepo';
 
@@ -184,7 +184,15 @@ export class SupabaseCardRepository implements ICardRepository {
   }
 
   async submitTurn(
-sessionToken: string, matchId: string, cardIndex: number, cardId: string, cellIndex: number, newBoard: any[], flippedIndices: number[], simulatedThinkMs?: number  ): Promise<MatchRecord> {
+    sessionToken: string,
+    matchId: string,
+    cardIndex: number,
+    cardId: string,
+    cellIndex: number,
+    newBoard: any[],
+    flippedIndices: number[],
+    simulatedThinkMs?: number
+  ): Promise<MatchRecord> {
     const data = await invokeEdge<{ match: MatchRecord }>('match', {
       action: 'submit_turn',
       session_token: sessionToken,
@@ -194,6 +202,7 @@ sessionToken: string, matchId: string, cardIndex: number, cardId: string, cellIn
       cell_index: cellIndex,
       new_board: newBoard,
       flipped_indices: flippedIndices,
+      simulated_think_ms: simulatedThinkMs,
     });
 
     return data.match;
@@ -229,7 +238,7 @@ sessionToken: string, matchId: string, cardIndex: number, cardId: string, cellIn
       });
       return Boolean(data?.valid);
     } catch {
-      return true; // Evita deslogar em queda momentânea de rede
+      return true;
     }
   }
 
@@ -247,46 +256,51 @@ sessionToken: string, matchId: string, cardIndex: number, cardId: string, cellIn
     });
     return data.matches ?? [];
   }
+
   async createPvEMatch(
-  sessionToken: string, blueDeck: string[], botProfileId?: string, tier?: BotTier,
-): Promise<{ id: string; bot_profile: BotProfile }> {
-  return await invokeEdge('match', {
-    action: 'create_pve_match',
-    session_token: sessionToken,
-    tier,
-    blue_deck: blueDeck,
-    bot_profile_id: botProfileId,
-  });
-}
+    sessionToken: string,
+    blueDeck: string[],
+    botProfileId?: string,
+    tier?: BotTier
+  ): Promise<{ id: string; bot_profile: BotProfile }> {
+    return await invokeEdge('match', {
+      action: 'create_pve_match',
+      session_token: sessionToken,
+      tier,
+      blue_deck: blueDeck,
+      bot_profile_id: botProfileId,
+    });
+  }
 
-async getBotProfile(botProfileId: string): Promise<BotProfile> {
-  const data = await invokeEdge<{ bot: BotProfile }>('bots', {
-    action: 'get_bot_profile',
-    bot_profile_id: botProfileId,
-  });
-  return data.bot;
-}
+  async getBotProfile(botProfileId: string): Promise<BotProfile> {
+    const data = await invokeEdge<{ bot: BotProfile }>('bots', {
+      action: 'get_bot_profile',
+      bot_profile_id: botProfileId,
+    });
+    return data.bot;
+  }
 
-async getBotsAnalytics(sessionToken: string): Promise<BotAnalyticsEntry[]> {
-  const data = await invokeEdge<{ bots: BotAnalyticsEntry[] }>('bots', {
-    action: 'get_bots_analytics',
-    session_token: sessionToken,
-  });
-  return data.bots ?? [];
-}
+  async getBotsAnalytics(sessionToken: string): Promise<BotAnalyticsEntry[]> {
+    const data = await invokeEdge<{ bots: BotAnalyticsEntry[] }>('bots', {
+      action: 'get_bots_analytics',
+      session_token: sessionToken,
+    });
+    return data.bots ?? [];
+  }
 
-async publishBotVersion(
-  sessionToken: string,
-  payload: Omit<BotProfile, 'id' | 'version' | 'is_active'>
-): Promise<BotProfile> {
-  const data = await invokeEdge<{ bot: BotProfile }>('bots', {
-    action: 'publish_bot_version',
-    session_token: sessionToken,
-    ...payload,
-  });
-  return data.bot;
-}
-async surrenderMatch(
+  async publishBotVersion(
+    sessionToken: string,
+    payload: Omit<BotProfile, 'id' | 'version' | 'is_active'>
+  ): Promise<BotProfile> {
+    const data = await invokeEdge<{ bot: BotProfile }>('bots', {
+      action: 'publish_bot_version',
+      session_token: sessionToken,
+      ...payload,
+    });
+    return data.bot;
+  }
+
+  async surrenderMatch(
     sessionToken: string,
     matchId: string
   ): Promise<MatchRecord> {

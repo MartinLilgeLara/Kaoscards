@@ -47,7 +47,6 @@ function buildBotDeck(allowedCardIds: string[], deckMode: string): string[] {
     return allowedCardIds.slice(0, 5);
   }
 
-  // Modo random_pool: embaralha o pool permitido; se tiver < 5 cartas únicas, completa repetindo
   const shuffled = [...allowedCardIds].sort(() => Math.random() - 0.5);
   const deck: string[] = [];
 
@@ -86,7 +85,6 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: null });
       }
 
-      // REMOVIDO o .eq('is_pve', false) para incluir partidas contra IA
       const { data: match } = await supabase
         .from('matches')
         .select('*')
@@ -100,7 +98,6 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: null });
       }
 
-      // Timeout de 3 min aplica-se apenas a partidas PvP
       if (!match.is_pve) {
         const elapsedSec =
           (Date.now() - new Date(match.turn_started_at).getTime()) / 1000;
@@ -147,6 +144,7 @@ Deno.serve(async (req) => {
 
       return jsonResponse({ match });
     }
+
     // Demais ações exigem sessão válida
     const user = await requireUserByToken(supabase, params.session_token);
 
@@ -245,7 +243,6 @@ Deno.serve(async (req) => {
 
       const chosenBot = bots[Math.floor(Math.random() * bots.length)];
 
-      // Garante cartas caso o pool do bot esteja vazio por algum erro de cadastro
       let cardPool: string[] = Array.isArray(chosenBot.allowed_card_ids)
         ? chosenBot.allowed_card_ids
         : [];
@@ -315,7 +312,6 @@ Deno.serve(async (req) => {
       let playerSide: 'BLUE' | 'RED';
 
       if (match.is_pve) {
-        // No PvE, o dono da partida (BLUE) também submete o movimento calculado pelo bot (RED)
         if (match.blue_player_id !== user.id) {
           return errorResponse('Você não participa desta partida.');
         }
@@ -337,7 +333,6 @@ Deno.serve(async (req) => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
 
-      // Se for jogada do bot e o client enviou o tempo simulado de pensamento, usa ele
       const timeSpentMs =
         match.is_pve &&
         playerSide === 'RED' &&
@@ -368,7 +363,6 @@ Deno.serve(async (req) => {
       const currentLog = Array.isArray(match.turns_log) ? match.turns_log : [];
       const nextLog = [...currentLog, logEntry];
 
-      // Fim de partida no 9º turno
       if (match.turn_number >= 9) {
         const blueBoard = newBoard.filter((c: any) => c?.owner === 'BLUE').length;
         const redBoard = newBoard.filter((c: any) => c?.owner === 'RED').length;
@@ -410,7 +404,6 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: updated });
       }
 
-      // Turno intermediário (1 a 8)
       const nextTurnSide = playerSide === 'BLUE' ? 'RED' : 'BLUE';
 
       const { data: updated, error: turnError } = await supabase
@@ -507,11 +500,6 @@ Deno.serve(async (req) => {
       return jsonResponse({ match: updated });
     }
 
-    return errorResponse('Ação inválida no módulo match.');
-  } catch (err: any) {
-    return errorResponse(err?.message || 'Erro interno no servidor.', 400);
-  }
-
     // ------------------------------------------------------------------
     // 6. SURRENDER_MATCH (Desistência voluntária em PvE ou PvP)
     // ------------------------------------------------------------------
@@ -578,4 +566,9 @@ Deno.serve(async (req) => {
 
       return jsonResponse({ match: updated ?? match });
     }
+
+    return errorResponse('Ação inválida no módulo match.');
+  } catch (err: any) {
+    return errorResponse(err?.message || 'Erro interno no servidor.', 400);
+  }
 });

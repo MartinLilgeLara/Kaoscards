@@ -25,7 +25,7 @@ interface LeaderboardHistoryModalProps {
 }
 
 interface ReplayFrame {
-  step: number; // 0 = início, 1..N = após cada jogada
+  step: number;
   board: (BoardCell | null)[];
   label: string;
   highlightCell?: number;
@@ -66,7 +66,6 @@ export function LeaderboardHistoryModal({
         setLeaderboard(lb);
         setHistory(hist);
 
-        // Coleta todos os IDs de cartas das últimas 10 partidas para exibir nomes e artes no replay
         const allCardIds = new Set<string>();
         for (const m of hist) {
           (m.blue_deck_ids ?? []).forEach((id) => allCardIds.add(id));
@@ -100,7 +99,6 @@ export function LeaderboardHistoryModal({
     };
   }, [visible, user.session_token, repo]);
 
-  // Reconstrói todos os estados do tabuleiro turno a turno a partir do turns_log
   const buildReplayFrames = (m: MatchRecord): ReplayFrame[] => {
     const frames: ReplayFrame[] = [
       {
@@ -130,6 +128,15 @@ export function LeaderboardHistoryModal({
           step: idx + 1,
           board: [...currentBoard],
           label: `T${t.turn}: ${sideLabel} excedeu 3 min (W.O.)`,
+        });
+        return;
+      }
+
+      if (t.event === 'SURRENDER') {
+        frames.push({
+          step: idx + 1,
+          board: [...currentBoard],
+          label: `T${t.turn}: ${sideLabel} se rendeu`,
         });
         return;
       }
@@ -178,7 +185,7 @@ export function LeaderboardHistoryModal({
     }
     const totalSteps = Array.isArray(m.turns_log) ? m.turns_log.length : 0;
     setExpandedMatchId(m.id);
-    setReplayStep(totalSteps); // Abre já mostrando o estado final, permitindo voltar turno a turno
+    setReplayStep(totalSteps);
   };
 
   const formatDate = (iso?: string | null) => {
@@ -201,7 +208,6 @@ export function LeaderboardHistoryModal({
     >
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
-          {/* Header */}
           <View style={styles.header}>
             <Text style={styles.headerTitle}>CENTRAL COMPETITIVA</Text>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -209,7 +215,6 @@ export function LeaderboardHistoryModal({
             </TouchableOpacity>
           </View>
 
-          {/* Tabs */}
           <View style={styles.tabsRow}>
             <TouchableOpacity
               style={[styles.tabBtn, activeTab === 'RANKING' && styles.tabActive]}
@@ -315,6 +320,10 @@ export function LeaderboardHistoryModal({
                   );
                   const currentFrame = frames[safeStep];
 
+                  const isSurrender =
+                    Array.isArray(m.turns_log) &&
+                    m.turns_log.some((t: any) => t.event === 'SURRENDER');
+
                   return (
                     <View
                       key={m.id}
@@ -343,7 +352,11 @@ export function LeaderboardHistoryModal({
                             ]}
                           >
                             {isDraw ? 'EMPATE' : isWin ? 'VITÓRIA' : 'DERROTA'}
-                            {m.status === 'abandoned' ? ' (W.O.)' : ''}
+                            {m.status === 'abandoned'
+                              ? isSurrender
+                                ? ' (Rendição)'
+                                : ' (W.O.)'
+                              : ''}
                           </Text>
 
                           <Text style={styles.matchMode}>
@@ -360,7 +373,9 @@ export function LeaderboardHistoryModal({
                           <Text style={styles.matchVs}>vs {oppName}</Text>
                           <Text style={styles.matchScore}>
                             {m.status === 'abandoned'
-                              ? 'W.O.'
+                              ? isSurrender
+                                ? 'Rendição'
+                                : 'W.O.'
                               : `${myScore} × ${oppScore}`}
                           </Text>
                         </View>
@@ -372,10 +387,8 @@ export function LeaderboardHistoryModal({
                         </Text>
                       </TouchableOpacity>
 
-                      {/* Replay Interativo Turno a Turno */}
                       {isExpanded && currentFrame && (
                         <View style={styles.detailsBox}>
-                          {/* Controles de Navegação do Replay */}
                           <View style={styles.replayControls}>
                             <TouchableOpacity
                               style={[
@@ -405,7 +418,6 @@ export function LeaderboardHistoryModal({
                             </TouchableOpacity>
                           </View>
 
-                          {/* Tabuleiro no Turno Selecionado */}
                           <View style={styles.miniBoard}>
                             {currentFrame.board.map((cell, idx) => {
                               const isHighlighted =
@@ -430,7 +442,6 @@ export function LeaderboardHistoryModal({
                             })}
                           </View>
 
-                          {/* Lista Clicável de Turnos (com nome da carta + posição) */}
                           <View style={styles.turnsList}>
                             <Text style={styles.detailsTitle}>
                               Linha do Tempo (toque para saltar)

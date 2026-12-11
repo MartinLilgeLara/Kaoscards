@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  ImageBackground, // <--- ALTERADO: adicionado ImageBackground
+  ImageBackground,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -19,8 +19,8 @@ interface LocalMatchScreenProps {
   onExit: () => void;
 }
 
-// <--- ALTERADO: Mesma URL (ou require) do tabuleiro online
-const BOARD_IMAGE_URL: string | null = 'https://auzducmbonumgyvevlqi.supabase.co/storage/v1/object/public/KaoscardsImages/Tabuleiro.jpg';
+const BOARD_IMAGE_URL: string | null =
+  'https://auzducmbonumgyvevlqi.supabase.co/storage/v1/object/public/KaoscardsImages/Tabuleiro.jpg';
 
 export function LocalMatchScreen({
   blueDeck,
@@ -37,6 +37,7 @@ export function LocalMatchScreen({
   const [blueUsed, setBlueUsed] = useState<number[]>([]);
   const [redUsed, setRedUsed] = useState<number[]>([]);
   const [selectedCardIdx, setSelectedCardIdx] = useState<number | null>(null);
+  const [surrenderedBy, setSurrenderedBy] = useState<'BLUE' | 'RED' | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function LocalMatchScreen({
     setBlueUsed([]);
     setRedUsed([]);
     setSelectedCardIdx(null);
+    setSurrenderedBy(null);
   };
 
   if (loading) {
@@ -82,9 +84,15 @@ export function LocalMatchScreen({
   const blueScore = board.filter((c) => c?.owner === 'BLUE').length;
   const redScore = board.filter((c) => c?.owner === 'RED').length;
 
-  const isGameOver = blueUsed.length + redUsed.length >= 9;
+  const isGameOver =
+    surrenderedBy !== null || blueUsed.length + redUsed.length >= 9;
+
   const winner: 'BLUE' | 'RED' | 'DRAW' | null = !isGameOver
     ? null
+    : surrenderedBy !== null
+    ? surrenderedBy === 'BLUE'
+      ? 'RED'
+      : 'BLUE'
     : blueScore > redScore
     ? 'BLUE'
     : redScore > blueScore
@@ -161,9 +169,19 @@ export function LocalMatchScreen({
 
         <View style={styles.centerHud}>
           <Text style={styles.modeTag}>LOCAL</Text>
-          <TouchableOpacity onPress={onExit} style={styles.exitSmallBtn}>
-            <Text style={styles.exitSmallText}>Sair</Text>
-          </TouchableOpacity>
+          <View style={styles.hudBtnRow}>
+            {!isGameOver && (
+              <TouchableOpacity
+                onPress={() => setSurrenderedBy(currentTurn)}
+                style={styles.surrenderSmallBtn}
+              >
+                <Text style={styles.surrenderSmallText}>🏳️ Render-se</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity onPress={onExit} style={styles.exitSmallBtn}>
+              <Text style={styles.exitSmallText}>Sair</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={[styles.playerTag, { alignItems: 'flex-end' }]}>
@@ -208,7 +226,7 @@ export function LocalMatchScreen({
         })}
       </View>
 
-      {/* <--- ALTERADO: Tabuleiro 3x3 agora usa ImageBackground */}
+      {/* Tabuleiro 3x3 */}
       <ImageBackground
         source={BOARD_IMAGE_URL ? { uri: BOARD_IMAGE_URL } : undefined}
         resizeMode="cover"
@@ -268,7 +286,11 @@ export function LocalMatchScreen({
                 : 'VERMELHO VENCEU!'}
             </Text>
             <Text style={styles.finalScoreText}>
-              Azul {blueScore} × {redScore} Vermelho
+              {surrenderedBy
+                ? `${
+                    surrenderedBy === 'BLUE' ? 'Jogador Azul' : 'Jogador Vermelho'
+                  } se rendeu.`
+                : `Azul ${blueScore} × ${redScore} Vermelho`}
             </Text>
 
             <TouchableOpacity style={styles.rematchBtn} onPress={resetLocalMatch}>
@@ -339,6 +361,23 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '900',
   },
+  hudBtnRow: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  surrenderSmallBtn: {
+    backgroundColor: '#7f1d1d',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#ef4444',
+  },
+  surrenderSmallText: {
+    color: '#fecaca',
+    fontSize: 10,
+    fontWeight: '800',
+  },
   exitSmallBtn: {
     backgroundColor: '#334155',
     paddingHorizontal: 8,
@@ -347,7 +386,7 @@ const styles = StyleSheet.create({
   },
   exitSmallText: {
     color: '#e2e8f0',
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
   },
   turnText: {
@@ -368,7 +407,6 @@ const styles = StyleSheet.create({
   usedSlot: {
     opacity: 0.18,
   },
-  // <--- ALTERADO: overflow hidden + células semitransparentes para mostrar a imagem do tabuleiro
   board: {
     alignSelf: 'center',
     backgroundColor: '#1e293b',
@@ -423,6 +461,7 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     marginBottom: 6,
+    textAlign: 'center',
   },
   rematchBtn: {
     width: '100%',

@@ -90,7 +90,6 @@ export function MatchScreen({
       setRedCards(rCards);
       setBotProfile(loadedBot);
 
-      // Realtime e polling apenas para partidas PvP (evita race condition no PvE)
       if (!m.is_pve) {
         dbChannel = supabase
           .channel(`match_db_${currentMatchId}`)
@@ -147,6 +146,7 @@ export function MatchScreen({
       return;
     }
     botTurnLockRef.current = turnKey;
+    let cancelled = false;
 
     async function runBotTurn() {
       setSubmitting(true);
@@ -163,6 +163,8 @@ export function MatchScreen({
         await new Promise((resolve) =>
           setTimeout(resolve, move.simulatedThinkMs)
         );
+
+        if (cancelled) return;
 
         const boardWithCard = [...match!.board_state];
         boardWithCard[move.cellIndex] = { card: move.card, owner: 'RED' };
@@ -185,16 +187,21 @@ export function MatchScreen({
           move.simulatedThinkMs
         );
 
-        setMatch(updated);
+        if (!cancelled) setMatch(updated);
       } catch (err) {
-        console.error('Erro no turno do bot:', err);
-        botTurnLockRef.current = null; // Libera trava para tentar novamente se houve falha de rede
+        if (!cancelled) {
+          console.error('Erro no turno do bot:', err);
+          botTurnLockRef.current = null;
+        }
       } finally {
-        setSubmitting(false);
+        if (!cancelled) setSubmitting(false);
       }
     }
 
     runBotTurn();
+    return () => {
+      cancelled = true;
+    };
   }, [
     match?.id,
     match?.turn_number,
@@ -328,13 +335,16 @@ export function MatchScreen({
       setSubmitting(false);
     }
   };
+
   const handleSurrender = async () => {
     if (submitting || match.status !== 'active') return;
     setSubmitting(true);
     try {
       const updated = await repo.surrenderMatch(user.session_token, match.id);
       if (!updated || updated.status === 'active') {
-        throw new Error('O servidor não encerrou a partida. Verifique o deploy da function match.');
+        throw new Error(
+          'O servidor não encerrou a partida. Verifique o deploy da function match.'
+        );
       }
       setConfirmSurrender(false);
       setMatch(updated);
