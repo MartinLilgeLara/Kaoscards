@@ -286,4 +286,16 @@ async publishBotVersion(
   });
   return data.bot;
 }
+async surrenderMatch(
+    sessionToken: string,
+    matchId: string
+  ): Promise<MatchRecord> {
+    const data = await invokeEdge<{ match: MatchRecord }>('match', {
+      action: 'surrender_match',
+      session_token: sessionToken,
+      match_id: matchId,
+    });
+
+    return data.match;
+  }
 }

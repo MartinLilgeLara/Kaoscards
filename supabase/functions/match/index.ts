@@ -68,7 +68,7 @@ Deno.serve(async (req) => {
     const supabase = getAdminClient();
 
     // ------------------------------------------------------------------
-    // 1. GET_ACTIVE_MATCH (Apenas partidas PvP prendem na reconexão)
+    // 1. GET_ACTIVE_MATCH (Retoma partidas PvP e PvE em andamento)
     // ------------------------------------------------------------------
     if (action === 'get_active_match') {
       const sessionToken = String(params.session_token ?? '').trim();
@@ -86,11 +86,11 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: null });
       }
 
+      // REMOVIDO o .eq('is_pve', false) para incluir partidas contra IA
       const { data: match } = await supabase
         .from('matches')
         .select('*')
         .eq('status', 'active')
-        .eq('is_pve', false)
         .or(`blue_player_id.eq.${user.id},red_player_id.eq.${user.id}`)
         .order('created_at', { ascending: false })
         .limit(1)
@@ -100,51 +100,53 @@ Deno.serve(async (req) => {
         return jsonResponse({ match: null });
       }
 
-      const elapsedSec =
-        (Date.now() - new Date(match.turn_started_at).getTime()) / 1000;
+      // Timeout de 3 min aplica-se apenas a partidas PvP
+      if (!match.is_pve) {
+        const elapsedSec =
+          (Date.now() - new Date(match.turn_started_at).getTime()) / 1000;
 
-      if (elapsedSec >= 180) {
-        const winner: 'BLUE' | 'RED' =
-          match.current_turn === 'BLUE' ? 'RED' : 'BLUE';
-        const nowIso = new Date().toISOString();
-        const currentLog = Array.isArray(match.turns_log) ? match.turns_log : [];
+        if (elapsedSec >= 180) {
+          const winner: 'BLUE' | 'RED' =
+            match.current_turn === 'BLUE' ? 'RED' : 'BLUE';
+          const nowIso = new Date().toISOString();
+          const currentLog = Array.isArray(match.turns_log) ? match.turns_log : [];
 
-        const { data: updated } = await supabase
-          .from('matches')
-          .update({
-            status: 'abandoned',
-            winner,
-            finished_at: nowIso,
-            turns_log: [
-              ...currentLog,
-              {
-                turn: match.turn_number,
-                player: match.current_turn,
-                event: 'INACTIVITY_TIMEOUT_3M',
-                timestamp: nowIso,
-              },
-            ],
-          })
-          .eq('id', match.id)
-          .eq('status', 'active')
-          .select('*')
-          .maybeSingle();
+          const { data: updated } = await supabase
+            .from('matches')
+            .update({
+              status: 'abandoned',
+              winner,
+              finished_at: nowIso,
+              turns_log: [
+                ...currentLog,
+                {
+                  turn: match.turn_number,
+                  player: match.current_turn,
+                  event: 'INACTIVITY_TIMEOUT_3M',
+                  timestamp: nowIso,
+                },
+              ],
+            })
+            .eq('id', match.id)
+            .eq('status', 'active')
+            .select('*')
+            .maybeSingle();
 
-        if (updated && match.is_ranked) {
-          await applyRankedElo(
-            supabase,
-            winner,
-            match.blue_player_id,
-            match.red_player_id
-          );
+          if (updated && match.is_ranked) {
+            await applyRankedElo(
+              supabase,
+              winner,
+              match.blue_player_id,
+              match.red_player_id
+            );
+          }
+
+          return jsonResponse({ match: null });
         }
-
-        return jsonResponse({ match: null });
       }
 
       return jsonResponse({ match });
     }
-
     // Demais ações exigem sessão válida
     const user = await requireUserByToken(supabase, params.session_token);
 
@@ -509,4 +511,71 @@ Deno.serve(async (req) => {
   } catch (err: any) {
     return errorResponse(err?.message || 'Erro interno no servidor.', 400);
   }
+
+    // ------------------------------------------------------------------
+    // 6. SURRENDER_MATCH (Desistência voluntária em PvE ou PvP)
+    // ------------------------------------------------------------------
+    if (action === 'surrender_match') {
+      const matchId = String(params.match_id ?? '');
+
+      const { data: match } = await supabase
+        .from('matches')
+        .select('*')
+        .eq('id', matchId)
+        .maybeSingle();
+
+      if (!match || match.status !== 'active') {
+        return jsonResponse({ match });
+      }
+
+      let surrenderingSide: 'BLUE' | 'RED';
+      if (match.blue_player_id === user.id) {
+        surrenderingSide = 'BLUE';
+      } else if (match.red_player_id === user.id) {
+        surrenderingSide = 'RED';
+      } else {
+        return errorResponse('Você não participa desta partida.');
+      }
+
+      const winner: 'BLUE' | 'RED' =
+        surrenderingSide === 'BLUE' ? 'RED' : 'BLUE';
+      const nowIso = new Date().toISOString();
+      const currentLog = Array.isArray(match.turns_log) ? match.turns_log : [];
+
+      const { data: updated, error: updateError } = await supabase
+        .from('matches')
+        .update({
+          status: 'abandoned',
+          winner,
+          finished_at: nowIso,
+          turns_log: [
+            ...currentLog,
+            {
+              turn: match.turn_number,
+              player: surrenderingSide,
+              event: 'SURRENDER',
+              timestamp: nowIso,
+            },
+          ],
+        })
+        .eq('id', matchId)
+        .eq('status', 'active')
+        .select('*')
+        .maybeSingle();
+
+      if (updateError) {
+        return errorResponse('Erro ao processar rendição.');
+      }
+
+      if (updated && match.is_ranked && !match.is_pve) {
+        await applyRankedElo(
+          supabase,
+          winner,
+          match.blue_player_id,
+          match.red_player_id
+        );
+      }
+
+      return jsonResponse({ match: updated ?? match });
+    }
 });

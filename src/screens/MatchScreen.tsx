@@ -50,7 +50,7 @@ export function MatchScreen({
   const [rematchRequested, setRematchRequested] = useState(false);
   const [opponentWantsRematch, setOpponentWantsRematch] = useState(false);
   const [currentMatchId, setCurrentMatchId] = useState<string>(matchId);
-
+  const [confirmSurrender, setConfirmSurrender] = useState(false);
   const expireTriggeredRef = useRef<string | null>(null);
   const rematchChannelRef = useRef<any>(null);
   const botTurnLockRef = useRef<string | null>(null);
@@ -328,6 +328,23 @@ export function MatchScreen({
       setSubmitting(false);
     }
   };
+  const handleSurrender = async () => {
+    if (submitting || match.status !== 'active') return;
+    setSubmitting(true);
+    try {
+      const updated = await repo.surrenderMatch(user.session_token, match.id);
+      if (!updated || updated.status === 'active') {
+        throw new Error('O servidor não encerrou a partida. Verifique o deploy da function match.');
+      }
+      setConfirmSurrender(false);
+      setMatch(updated);
+    } catch (err: any) {
+      console.error('Erro ao render-se:', err);
+      alert(err?.message || 'Erro ao tentar render-se.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handlePvERematch = async () => {
     if (submitting) return;
@@ -406,9 +423,13 @@ export function MatchScreen({
               : 'CASUAL'}
           </Text>
           <Text style={styles.turnCounter}>Turno {match.turn_number}/9</Text>
-          {match.is_pve && match.status === 'active' && (
-            <TouchableOpacity onPress={onExitMatch} style={styles.exitPvEBtn}>
-              <Text style={styles.exitPvEText}>Sair</Text>
+          {match.status === 'active' && (
+            <TouchableOpacity
+              onPress={() => setConfirmSurrender(true)}
+              disabled={submitting}
+              style={styles.surrenderBtn}
+            >
+              <Text style={styles.surrenderBtnText}>🏳️ Render-se</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -506,6 +527,40 @@ export function MatchScreen({
         })}
       </View>
 
+      {/* Modal de Confirmação de Rendição */}
+      {confirmSurrender && match.status === 'active' && (
+        <View style={styles.overlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.surrenderModalTitle}>🏳️ Render-se?</Text>
+            <Text style={styles.finalScoreText}>
+              {match.is_pve
+                ? 'A partida contra a IA será encerrada como derrota.'
+                : match.is_ranked
+                ? 'Você perderá a partida e 10 pontos de Elo.'
+                : 'A partida será encerrada como derrota.'}
+            </Text>
+
+            <TouchableOpacity
+              style={styles.confirmSurrenderBtn}
+              disabled={submitting}
+              onPress={handleSurrender}
+            >
+              <Text style={styles.modalBtnText}>
+                {submitting ? 'Encerrando...' : 'Sim, Render-se'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.lobbyBtn}
+              disabled={submitting}
+              onPress={() => setConfirmSurrender(false)}
+            >
+              <Text style={styles.modalBtnText}>Continuar Jogando</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       {/* Game Over Overlay */}
       {match.status !== 'active' && (
         <View style={styles.overlay}>
@@ -520,7 +575,12 @@ export function MatchScreen({
 
             {match.status === 'abandoned' ? (
               <Text style={styles.finalScoreText}>
-                Partida encerrada por inatividade (3 min)
+                {Array.isArray(match.turns_log) &&
+                match.turns_log.some((t: any) => t.event === 'SURRENDER')
+                  ? match.winner === mySide
+                    ? 'O oponente se rendeu!'
+                    : 'Você se rendeu.'
+                  : 'Partida encerrada por inatividade (3 min)'}
               </Text>
             ) : (
               <Text style={styles.finalScoreText}>
@@ -641,17 +701,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
-  exitPvEBtn: {
-    marginTop: 2,
-    backgroundColor: '#334155',
+  surrenderBtn: {
+    marginTop: 3,
+    backgroundColor: '#7f1d1d',
     paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingVertical: 3,
     borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#ef4444',
   },
-  exitPvEText: {
-    color: '#e2e8f0',
+  surrenderBtnText: {
+    color: '#fecaca',
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   turnBanner: {
     alignItems: 'center',
@@ -757,6 +819,11 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '900',
   },
+  surrenderModalTitle: {
+    color: '#f87171',
+    fontSize: 24,
+    fontWeight: '900',
+  },
   finalScoreText: {
     color: '#f8fafc',
     fontSize: 17,
@@ -768,6 +835,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     marginBottom: 6,
+  },
+  confirmSurrenderBtn: {
+    width: '100%',
+    backgroundColor: '#dc2626',
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
   },
   rematchBtn: {
     width: '100%',
